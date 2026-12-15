@@ -1,18 +1,36 @@
 # slingshot-game 🐦
 
 앵그리버드 스타일의 슬링샷 물리 게임입니다.
-직접 구현한 2D 물리 엔진(표준 라이브러리만 사용)과 pygame 렌더링으로 만들어졌습니다.
+직접 구현한 2D 물리 엔진(표준 라이브러리만 사용)으로 만들어졌습니다.
 
 새총을 드래그해 새를 발사하고, 나무·돌·유리 구조물을 부수고 돼지를 처치하세요!
 
 ## 실행 방법
+
+### 🌐 웹 브라우저 (Streamlit)
+
+```bash
+pip install -r requirements.txt
+streamlit run streamlit_app.py
+```
+
+각도·파워 슬라이더로 조준 → 궤적 미리보기 확인 → **발사!** 버튼.
+발사 후 물리 시뮬레이션이 애니메이션으로 재생됩니다.
+
+**Streamlit Community Cloud 배포** (무료):
+1. [share.streamlit.io](https://share.streamlit.io) 접속 → GitHub 로그인
+2. "Create app" → 저장소 `ramius-deepseek/slingshot-game`, 브랜치 `main`,
+   메인 파일 `streamlit_app.py` 선택
+3. Deploy — `requirements.txt`가 자동 설치되고 공개 URL이 생성됩니다
+
+### 🖥️ 데스크톱 (pygame)
 
 ```bash
 pip install pygame-ce   # Python 3.14+는 pygame-ce 권장 (일반 pygame도 가능)
 python main.py
 ```
 
-## 조작
+## 조작 (데스크톱 버전)
 
 | 입력 | 동작 |
 |------|------|
@@ -43,7 +61,10 @@ python main.py
 | `levels.py` | 레벨 3종 정의, 별 점수 기준 |
 | `game.py` | 조준·발사·턴·승패 상태 머신 (헤드리스 테스트 가능) |
 | `main.py` | pygame 렌더링·입력 루프 (절차적 그래픽, 외부 에셋 없음) |
-| `tests/test_game.py` | 물리·레벨·게임플로우 테스트 25개 |
+| `webui.py` | Pillow 프레임 렌더링 + 슬라이더 조준 매핑 (웹용, pygame 불필요) |
+| `streamlit_app.py` | Streamlit 웹 앱 (조준 슬라이더, 발사, 애니메이션, 승패 UI) |
+| `requirements.txt` | 웹 앱 의존성 (Streamlit Cloud 배포용) |
+| `tests/` | 물리·레벨·게임플로우 25개 + 웹 UI 10개 테스트 |
 
 게임 로직은 pygame 없이 동작하므로 테스트는 헤드리스로 실행됩니다:
 
