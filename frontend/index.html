@@ -2,14 +2,20 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <style>
-  html, body { margin: 0; padding: 0; background: #0e1117; }
-  canvas { display: block; width: 100%; border-radius: 8px; cursor: crosshair; }
+  html, body { margin: 0; padding: 0; background: #0e1117; overscroll-behavior: none; }
+  canvas {
+    display: block; width: 100%; border-radius: 8px; cursor: crosshair;
+    touch-action: none;              /* keep touch drags from scrolling the page */
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+  }
   #hint { color: #ddd; font: 14px sans-serif; padding: 4px 2px; }
 </style>
 </head>
 <body>
-<div id="hint">🐦 새를 마우스로 드래그해서 조준 → 놓으면 발사!</div>
+<div id="hint">🐦 새를 손가락(마우스)으로 드래그해서 조준 → 놓으면 발사!</div>
 <canvas id="c"></canvas>
 <script>
 // ---- Streamlit component protocol -------------------------------------
@@ -145,31 +151,50 @@ function draw() {
 }
 
 // ---- input -------------------------------------------------------------
-canvas.addEventListener("pointerdown", ev => {
+// grab radius in *screen* px converted to world units, so the bird stays
+// easy to grab with a finger even when the canvas is scaled down on phones
+function grabRadius() {
+  const r = canvas.getBoundingClientRect();
+  const worldPerPx = canvas.width / Math.max(r.width, 1);
+  return Math.max(70, 44 * worldPerPx);   // >= 44 screen px touch target
+}
+
+function onDown(ev) {
   if (!scene || fired) return;
   if (!(scene.state === "ready" || scene.state === "aiming")) return;
   const p = toWorld(ev);
-  const nearSling = Math.hypot(p.x - scene.sling.x, p.y - scene.sling.y) < 70;
+  const nearSling = Math.hypot(p.x - scene.sling.x, p.y - scene.sling.y) < grabRadius();
   if (!nearSling) return;
+  ev.preventDefault();
   dragging = true;
   aim = clampPull(p);
-  canvas.setPointerCapture(ev.pointerId);
+  if (ev.pointerId !== undefined) canvas.setPointerCapture(ev.pointerId);
   draw();
-});
-canvas.addEventListener("pointermove", ev => {
+}
+function onMove(ev) {
   if (!dragging) return;
+  ev.preventDefault();
   aim = clampPull(toWorld(ev));
   draw();
-});
-canvas.addEventListener("pointerup", ev => {
+}
+function onUp(ev) {
   if (!dragging) return;
+  ev.preventDefault();
   dragging = false;
   const pull = Math.hypot(aim.x - scene.sling.x, aim.y - scene.sling.y);
   if (pull < 10) { aim = null; draw(); return; }   // too weak: cancel
   fired = true;
   setValue({aim_x: aim.x, aim_y: aim.y, nonce: Date.now()});
   draw();
-});
+}
+
+canvas.addEventListener("pointerdown", onDown);
+canvas.addEventListener("pointermove", onMove);
+canvas.addEventListener("pointerup", onUp);
+canvas.addEventListener("pointercancel", () => { dragging = false; aim = null; draw(); });
+// block iOS Safari gesture/scroll fallbacks on the canvas
+canvas.addEventListener("touchstart", ev => ev.preventDefault(), {passive: false});
+canvas.addEventListener("touchmove", ev => ev.preventDefault(), {passive: false});
 
 function playFrames() {
   if (!scene.frames || scene.frames.length === 0) return;

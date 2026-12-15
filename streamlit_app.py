@@ -26,7 +26,8 @@ _frontend = components.declare_component(
     "slingshot_canvas", path=str(Path(__file__).parent / "frontend")
 )
 
-st.set_page_config(page_title="슬링샷 버드", page_icon="🐦", layout="wide")
+st.set_page_config(page_title="슬링샷 버드", page_icon="🐦",
+                   layout="wide", initial_sidebar_state="collapsed")
 
 
 def get_game() -> Game:
@@ -58,8 +59,20 @@ def render_status(game: Game) -> None:
 
 
 def main() -> None:
+    # keep finger drags on the game canvas from scrolling the host page
+    st.markdown(
+        """<style>
+        iframe[title*="slingshot_canvas"] { touch-action: none; }
+        @media (max-width: 640px) {
+          div[data-testid="stMetricValue"] { font-size: 1.1rem; }
+          div[data-testid="stMetricLabel"] { font-size: 0.75rem; }
+          .block-container { padding-left: 0.6rem; padding-right: 0.6rem; }
+        }
+        </style>""",
+        unsafe_allow_html=True,
+    )
     st.title("🐦 슬링샷 버드")
-    st.caption("새를 마우스로 드래그해서 조준하고, 놓으면 발사됩니다!")
+    st.caption("새를 손가락(마우스)으로 드래그해서 조준하고, 놓으면 발사됩니다!")
     game = get_game()
 
     with st.sidebar:
@@ -80,9 +93,9 @@ def main() -> None:
         st.divider()
         st.markdown(
             "**조작법**\n"
-            "- 새총의 새를 클릭한 채 뒤로 드래그\n"
+            "- 새총의 새를 손가락(마우스)으로 누른 채 뒤로 드래그\n"
             "- 흰 점으로 궤적 미리보기\n"
-            "- 마우스를 놓으면 발사!\n\n"
+            "- 손을 떼면 발사!\n\n"
             "**게임 규칙**\n"
             "- 새 3마리 안에 돼지를 모두 처치하면 클리어\n"
             "- 유리 < 나무 < 돌 순서로 단단함\n"
