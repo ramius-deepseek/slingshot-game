@@ -1,22 +1,30 @@
-"""Streamlit app: play the slingshot game in a browser.
+"""Streamlit app: play the slingshot game in a browser with mouse aiming.
+
+Drag the bird on the canvas to aim, release to fire — same as the pygame
+desktop version. The canvas is a custom component (frontend/index.html);
+physics runs on the Python side and animation frames are sent to the JS.
 
 Run locally:   streamlit run streamlit_app.py
-Deploy:        share.streamlit.io -> repo ramius-deepseek/slingshot-game,
-               main file streamlit_app.py (requirements.txt is picked up).
 """
 from __future__ import annotations
 
-import time
+import json
+from pathlib import Path
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from game import Game
 from levels import LEVELS, SLING_X, SLING_Y
-from webui import aim_from_angle_power, draw_scene
+from scene import bodies_payload, scene_payload
 
-SIM_DT = 1 / 60          # physics step
-FRAME_SUBSTEPS = 3       # physics steps per rendered frame (3x speed)
-MAX_FRAMES = 400         # hard cap for one shot animation
+SIM_DT = 1 / 60
+FRAME_SUBSTEPS = 3
+MAX_FRAMES = 400
+
+_frontend = components.declare_component(
+    "slingshot_canvas", path=str(Path(__file__).parent / "frontend")
+)
 
 st.set_page_config(page_title="슬링샷 버드", page_icon="🐦", layout="wide")
 
@@ -24,7 +32,21 @@ st.set_page_config(page_title="슬링샷 버드", page_icon="🐦", layout="wide
 def get_game() -> Game:
     if "game" not in st.session_state:
         st.session_state.game = Game()
+        st.session_state.last_nonce = None
+        st.session_state.pending_frames = []
     return st.session_state.game
+
+
+def simulate_shot(game: Game) -> list[dict]:
+    """Run the turn headlessly, collecting animation frames for the JS side."""
+    frames = []
+    for _ in range(MAX_FRAMES):
+        for _ in range(FRAME_SUBSTEPS):
+            game.update(SIM_DT)
+        frames.append(bodies_payload(game.world))
+        if game.state != "flying":
+            break
+    return frames
 
 
 def render_status(game: Game) -> None:
@@ -35,20 +57,9 @@ def render_status(game: Game) -> None:
     c4.metric("남은 돼지", "🐷" * game.world.pigs_left() or "없음")
 
 
-def run_shot_animation(game: Game, frame_slot) -> None:
-    """Advance physics until the turn ends, streaming frames to the UI."""
-    for _ in range(MAX_FRAMES):
-        for _ in range(FRAME_SUBSTEPS):
-            game.update(SIM_DT)
-        frame_slot.image(draw_scene(game, show_trajectory=False), width="stretch")
-        if game.state != "flying":
-            break
-        time.sleep(0.03)
-
-
 def main() -> None:
     st.title("🐦 슬링샷 버드")
-    st.caption("앵그리버드 스타일 물리 게임 — 각도와 파워를 조절하고 발사하세요!")
+    st.caption("새를 마우스로 드래그해서 조준하고, 놓으면 발사됩니다!")
     game = get_game()
 
     with st.sidebar:
@@ -60,12 +71,18 @@ def main() -> None:
         )
         if level_idx != game.level_index:
             game.reset(level_idx)
+            st.session_state.pending_frames = []
             st.rerun()
         if st.button("🔄 레벨 재시작", width="stretch"):
             game.reset()
+            st.session_state.pending_frames = []
             st.rerun()
         st.divider()
         st.markdown(
+            "**조작법**\n"
+            "- 새총의 새를 클릭한 채 뒤로 드래그\n"
+            "- 흰 점으로 궤적 미리보기\n"
+            "- 마우스를 놓으면 발사!\n\n"
             "**게임 규칙**\n"
             "- 새 3마리 안에 돼지를 모두 처치하면 클리어\n"
             "- 유리 < 나무 < 돌 순서로 단단함\n"
@@ -74,24 +91,22 @@ def main() -> None:
 
     render_status(game)
 
-    if game.state in ("ready", "aiming"):
-        c1, c2 = st.columns(2)
-        angle = c1.slider("발사 각도 (°)", 5, 80, 35, key="angle")
-        power = c2.slider("파워 (%)", 10, 100, 75, key="power")
+    payload = scene_payload(game, frames=st.session_state.pending_frames)
+    st.session_state.pending_frames = []
+    result = _frontend(scene=json.dumps(payload, ensure_ascii=False),
+                       key=f"canvas_{game.level_index}", default=None)
 
-        # live aim preview: grab at the sling, then drag to pouch position
+    # new drag-release from the canvas -> run the shot on the Python side
+    if (result and isinstance(result, dict)
+            and result.get("nonce") != st.session_state.last_nonce
+            and game.state in ("ready", "aiming")):
+        st.session_state.last_nonce = result["nonce"]
         game.state = "ready"
         game.begin_aim(SLING_X, SLING_Y)
-        game.drag_to(*aim_from_angle_power(angle, power / 100))
-        st.image(draw_scene(game), width="stretch")
-
-        if st.button("🚀 발사!", type="primary", width="stretch"):
-            if game.release():
-                frame_slot = st.empty()
-                run_shot_animation(game, frame_slot)
-                st.rerun()
-    else:
-        st.image(draw_scene(game, show_trajectory=False), width="stretch")
+        game.drag_to(result["aim_x"], result["aim_y"])
+        if game.release():
+            st.session_state.pending_frames = simulate_shot(game)
+            st.rerun()
 
     if game.state == "won":
         stars = game.stars()
