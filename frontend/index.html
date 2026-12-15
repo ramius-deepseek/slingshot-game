@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #0e1117; }
+  canvas { display: block; width: 100%; border-radius: 8px; cursor: crosshair; }
+  #hint { color: #ddd; font: 14px sans-serif; padding: 4px 2px; }
+</style>
+</head>
+<body>
+<div id="hint">🐦 새를 마우스로 드래그해서 조준 → 놓으면 발사!</div>
+<canvas id="c"></canvas>
+<script>
+// ---- Streamlit component protocol -------------------------------------
+function sendReady() {
+  parent.postMessage({isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1}, "*");
+}
+function setFrameHeight(h) {
+  parent.postMessage({isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h}, "*");
+}
+function setValue(v) {
+  parent.postMessage({isStreamlitMessage: true, type: "streamlit:setComponentValue", value: v, dataType: "json"}, "*");
+}
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+let scene = null;
+let dragging = false;
+let aim = null;          // current pouch position while dragging
+let animFrames = null;   // playback frames after firing
+let animIdx = 0;
+let animTimer = null;
+let fired = false;
+
+const MAT_COLOR = {wood: "rgb(196,140,72)", stone: "rgb(150,150,155)", glass: "rgb(170,220,240)"};
+const SKY = "rgb(135,206,235)", GRASS = "rgb(94,160,64)", DIRT = "rgb(120,86,52)";
+const BIRD = "rgb(216,50,42)", PIG = "rgb(110,190,80)", SLING = "rgb(101,67,33)";
+const LAUNCH_POWER = 8.0, MAX_PULL = 130, G = 980;
+
+function resize() {
+  const w = canvas.clientWidth || 1280;
+  const scale = w / (scene ? scene.width : 1280);
+  canvas.width = scene ? scene.width : 1280;
+  canvas.height = scene ? scene.height : 720;
+  canvas.style.height = (canvas.height * scale) + "px";
+  setFrameHeight(canvas.getBoundingClientRect().height + 30);
+}
+
+function toWorld(ev) {
+  const r = canvas.getBoundingClientRect();
+  return {x: (ev.clientX - r.left) / r.width * canvas.width,
+          y: (ev.clientY - r.top) / r.height * canvas.height};
+}
+
+function clampPull(p) {
+  const dx = p.x - scene.sling.x, dy = p.y - scene.sling.y;
+  const len = Math.hypot(dx, dy);
+  if (len > MAX_PULL) return {x: scene.sling.x + dx / len * MAX_PULL,
+                              y: scene.sling.y + dy / len * MAX_PULL};
+  return p;
+}
+
+function launchVelocity(a) {
+  return {vx: (scene.sling.x - a.x) * LAUNCH_POWER,
+          vy: (scene.sling.y - a.y) * LAUNCH_POWER};
+}
+
+function drawBody(b) {
+  if (b.kind === "block") {
+    ctx.fillStyle = MAT_COLOR[b.material];
+    ctx.strokeStyle = "#222"; ctx.lineWidth = 2;
+    ctx.fillRect(b.x - b.w/2, b.y - b.h/2, b.w, b.h);
+    ctx.strokeRect(b.x - b.w/2, b.y - b.h/2, b.w, b.h);
+  } else if (b.kind === "pig") {
+    const r = b.radius;
+    ctx.fillStyle = PIG; ctx.strokeStyle = "#222"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "rgb(80,150,60)";
+    ctx.beginPath(); ctx.arc(b.x, b.y, r*0.4, 0, 7); ctx.fill();
+    ctx.fillStyle = "#111";
+    for (const dx of [-6, 6]) { ctx.beginPath(); ctx.arc(b.x+dx, b.y, 3, 0, 7); ctx.fill(); }
+  } else if (b.kind === "bird") {
+    drawBird(b.x, b.y, b.radius);
+  }
+}
+
+function drawBird(x, y, r) {
+  ctx.fillStyle = BIRD; ctx.strokeStyle = "#222"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(x+6, y-5, 5, 0, 7); ctx.fill();
+  ctx.fillStyle = "#111";
+  ctx.beginPath(); ctx.arc(x+6, y-5, 2, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgb(240,170,40)";
+  ctx.beginPath(); ctx.moveTo(x+r, y-3); ctx.lineTo(x+r+10, y); ctx.lineTo(x+r, y+4); ctx.fill();
+}
+
+function drawSlingshot(pouch) {
+  const sx = scene.sling.x, sy = scene.sling.y;
+  ctx.strokeStyle = SLING; ctx.lineCap = "round";
+  ctx.lineWidth = 12;
+  ctx.beginPath(); ctx.moveTo(sx, scene.ground_y); ctx.lineTo(sx, sy+20); ctx.stroke();
+  ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.moveTo(sx, sy+20); ctx.lineTo(sx-14, sy); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx, sy+20); ctx.lineTo(sx+14, sy); ctx.stroke();
+  if (pouch) {
+    ctx.strokeStyle = "rgb(60,40,20)"; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(sx-14, sy); ctx.lineTo(pouch.x, pouch.y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx+14, sy); ctx.lineTo(pouch.x, pouch.y); ctx.stroke();
+  }
+}
+
+function drawTrajectory(a) {
+  const v = launchVelocity(a);
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  for (let i = 1; i <= 40; i++) {
+    const t = i * 0.06;
+    const x = a.x + v.vx * t, y = a.y + v.vy * t + 0.5 * G * t * t;
+    if (y > scene.ground_y || x > scene.width) break;
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+  }
+}
+
+function render(bodies, pouch, trajectory) {
+  ctx.fillStyle = SKY; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = GRASS; ctx.fillRect(0, scene.ground_y, canvas.width, 14);
+  ctx.fillStyle = DIRT; ctx.fillRect(0, scene.ground_y + 14, canvas.width, canvas.height);
+  drawSlingshot(pouch);
+  if (trajectory) drawTrajectory(pouch);
+  if (pouch) drawBird(pouch.x, pouch.y, 18);
+  for (const b of bodies) drawBody(b);
+}
+
+function draw() {
+  if (!scene) return;
+  if (animFrames) {
+    render(animFrames[animIdx], null, false);
+    return;
+  }
+  const interactive = scene.state === "ready" || scene.state === "aiming";
+  let pouch = null;
+  if (interactive) pouch = dragging && aim ? aim : {x: scene.sling.x, y: scene.sling.y};
+  render(scene.bodies, pouch, dragging && aim);
+}
+
+// ---- input -------------------------------------------------------------
+canvas.addEventListener("pointerdown", ev => {
+  if (!scene || fired) return;
+  if (!(scene.state === "ready" || scene.state === "aiming")) return;
+  const p = toWorld(ev);
+  const nearSling = Math.hypot(p.x - scene.sling.x, p.y - scene.sling.y) < 70;
+  if (!nearSling) return;
+  dragging = true;
+  aim = clampPull(p);
+  canvas.setPointerCapture(ev.pointerId);
+  draw();
+});
+canvas.addEventListener("pointermove", ev => {
+  if (!dragging) return;
+  aim = clampPull(toWorld(ev));
+  draw();
+});
+canvas.addEventListener("pointerup", ev => {
+  if (!dragging) return;
+  dragging = false;
+  const pull = Math.hypot(aim.x - scene.sling.x, aim.y - scene.sling.y);
+  if (pull < 10) { aim = null; draw(); return; }   // too weak: cancel
+  fired = true;
+  setValue({aim_x: aim.x, aim_y: aim.y, nonce: Date.now()});
+  draw();
+});
+
+function playFrames() {
+  if (!scene.frames || scene.frames.length === 0) return;
+  animFrames = scene.frames; animIdx = 0;
+  animTimer = setInterval(() => {
+    animIdx++;
+    if (animIdx >= animFrames.length) {
+      clearInterval(animTimer); animTimer = null;
+      animFrames = null; animIdx = 0;
+    }
+    draw();
+  }, 33);
+}
+
+// ---- Streamlit render event ---------------------------------------------
+window.addEventListener("message", ev => {
+  const msg = ev.data;
+  if (!msg || msg.type !== "streamlit:render") return;
+  const args = msg.args || {};
+  if (!args.scene) return;
+  scene = JSON.parse(args.scene);
+  fired = false; aim = null; dragging = false;
+  if (animTimer) { clearInterval(animTimer); animTimer = null; }
+  animFrames = null;
+  resize();
+  draw();
+  if (scene.frames && scene.frames.length) playFrames();
+});
+
+sendReady();
+setFrameHeight(500);
+window.addEventListener("resize", () => { resize(); draw(); });
+</script>
+</body>
+</html>
